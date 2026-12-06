@@ -1,0 +1,78 @@
+name: Auto-post trending Shorts
+run-name: "Auto-post ${{ inputs.topic || 'trending topic' }}"
+
+on:
+  schedule:
+    - cron: "43 3 * * *"    # 09:13 India time
+    - cron: "37 13 * * *"   # 19:07 India time
+  workflow_dispatch:
+    inputs:
+      post:
+        description: "Post it (untick for a test that only makes the video)"
+        type: boolean
+        default: true
+      topic:
+        description: "Use this topic instead of today's trends (optional)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: autopost
+  cancel-in-progress: false
+
+jobs:
+  autopost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Load the list of already-posted topics
+        run: |
+          mkdir -p state
+          if git ls-remote --exit-code origin autopost-log >/dev/null 2>&1; then
+            git fetch -q --depth 1 origin autopost-log
+            git show FETCH_HEAD:posted.json > state/posted.json || true
+          fi
+      - name: Find a trend, make the Short and post it
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          CLIENT_SECRET_JSON: ${{ secrets.CLIENT_SECRET_JSON }}
+          YT_TOKEN_S: ${{ secrets.YT_TOKEN_S }}
+          YT_TOKEN_B: ${{ secrets.YT_TOKEN_B }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          AUTO_LANGUAGE: ${{ vars.AUTO_LANGUAGE }}
+          AUTO_CHANNEL: ${{ vars.AUTO_CHANNEL }}
+          AUTO_PRIVACY: ${{ vars.AUTO_PRIVACY }}
+          AUTO_VOICE: ${{ vars.AUTO_VOICE }}
+          AUTO_STYLE: ${{ vars.AUTO_STYLE }}
+          AUTO_NICHE: ${{ vars.AUTO_NICHE }}
+          AUTO_INSTAGRAM: ${{ vars.AUTO_INSTAGRAM }}
+          POST: ${{ github.event_name == 'schedule' || inputs.post }}
+          TOPIC_OVERRIDE: ${{ inputs.topic }}
+        run: python autopost.py
+      - name: Save the list of posted topics
+        if: hashFiles('state/posted.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd state
+          git init -q -b autopost-log
+          git add posted.json
+          git -c user.name=shorts-studio-bot -c user.email=bot@users.noreply.github.com commit -qm "posted"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" autopost-log
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('out/short.mp4') != ''
+        with:
+          name: short
+          path: out/
+          retention-days: 7
