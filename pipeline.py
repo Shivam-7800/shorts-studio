@@ -20,7 +20,20 @@ from pathlib import Path
 
 import requests
 
+import yt_common
 from yt_common import fit_vertical, SHORTS_MAX_SECONDS, TARGET_W, TARGET_H, _LOW
+
+PEXELS_ORIENTATION = "portrait"
+
+
+def set_frame(fmt):
+    """"reel" = vertical 9:16 (Shorts/Reels), "video" = landscape 16:9 (normal YouTube videos)."""
+    global TARGET_W, TARGET_H, PEXELS_ORIENTATION
+    w, h = (720, 1280) if _LOW else (1080, 1920)
+    if fmt == "video":
+        w, h = h, w
+    TARGET_W, TARGET_H = yt_common.TARGET_W, yt_common.TARGET_H = w, h
+    PEXELS_ORIENTATION = "landscape" if fmt == "video" else "portrait"
 
 BASE_DIR = Path(__file__).resolve().parent
 VIDEOS_DIR = BASE_DIR / "videos"
@@ -405,7 +418,7 @@ def search_pexels_video(query):
     try:
         r = requests.get(
             "https://api.pexels.com/videos/search",
-            params={"query": query, "per_page": 1, "orientation": "portrait"},
+            params={"query": query, "per_page": 1, "orientation": PEXELS_ORIENTATION},
             headers=_pexels_headers(), timeout=30,
         )
         r.raise_for_status()
@@ -430,7 +443,7 @@ def search_pexels_photo(query):
     try:
         r = requests.get(
             "https://api.pexels.com/v1/search",
-            params={"query": query, "per_page": 1, "orientation": "portrait"},
+            params={"query": query, "per_page": 1, "orientation": PEXELS_ORIENTATION},
             headers=_pexels_headers(), timeout=30,
         )
         r.raise_for_status()
@@ -585,7 +598,7 @@ def _safe_name(text, fallback="short"):
 
 
 def build_video(job_id, topic, language_code, gender, script, style="footage",
-                log=_noop, step=_noop, pct=_noop):
+                log=_noop, step=_noop, pct=_noop, max_scenes=None):
     """Full build from an (optionally edited) script. Returns a result dict.
     gender: "female", "male", or "mine" (your cloned voice)."""
     from moviepy import AudioFileClip, concatenate_videoclips, concatenate_audioclips
@@ -599,6 +612,9 @@ def build_video(job_id, topic, language_code, gender, script, style="footage",
     lines = split_into_lines(script)
     if not lines:
         raise RuntimeError("The script is empty. Write or generate a script first.")
+    if max_scenes and len(lines) > max_scenes:  # long videos: a few sentences per scene
+        per = -(-len(lines) // max_scenes)
+        lines = [" ".join(lines[i:i + per]) for i in range(0, len(lines), per)]
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         # Gemini planning runs in the background while the voice is recorded.

@@ -3,8 +3,7 @@ run-name: "Auto-post ${{ inputs.topic || 'trending topic' }}"
 
 on:
   schedule:
-    - cron: "43 3 * * *"    # 09:13 India time
-    - cron: "37 13 * * *"   # 19:07 India time
+    - cron: "17 * * * *"    # checks every hour; posts every AUTO_EVERY_HOURS (default 2)
   workflow_dispatch:
     inputs:
       post:
@@ -26,14 +25,9 @@ concurrency:
 jobs:
   autopost:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-      - run: pip install -r requirements.txt
       - name: Load the list of already-posted topics
         run: |
           mkdir -p state
@@ -41,7 +35,34 @@ jobs:
             git fetch -q --depth 1 origin autopost-log
             git show FETCH_HEAD:posted.json > state/posted.json || true
           fi
-      - name: Find a trend, make the Short and post it
+      - name: Is it time to post?
+        id: gate
+        env:
+          EVERY: ${{ vars.AUTO_EVERY_HOURS || '2' }}
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          due = True
+          if os.environ["SCHEDULED"] == "true" and os.path.exists("state/posted.json"):
+              posted = json.load(open("state/posted.json"))
+              if posted:
+                  last = datetime.fromisoformat(posted[-1]["date"])
+                  hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
+                  due = hours >= float(os.environ["EVERY"]) - 0.25
+                  print(f"Last post {hours:.1f} h ago, posting every {os.environ['EVERY']} h -> {'post now' if due else 'not yet'}")
+          open(os.environ["GITHUB_OUTPUT"], "a").write(f"due={'true' if due else 'false'}\n")
+          PY
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.due == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.gate.outputs.due == 'true'
+        run: pip install -r requirements.txt
+      - name: Find trends, make a Short and a video, post them
+        if: steps.gate.outputs.due == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -57,11 +78,15 @@ jobs:
           AUTO_STYLE: ${{ vars.AUTO_STYLE }}
           AUTO_NICHE: ${{ vars.AUTO_NICHE }}
           AUTO_INSTAGRAM: ${{ vars.AUTO_INSTAGRAM }}
+          AUTO_KINDS: ${{ vars.AUTO_KINDS }}
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ vars.MAIL_TO }}
           POST: ${{ github.event_name == 'schedule' || inputs.post }}
           TOPIC_OVERRIDE: ${{ inputs.topic }}
         run: python autopost.py
       - name: Save the list of posted topics
-        if: hashFiles('state/posted.json') != ''
+        if: steps.gate.outputs.due == 'true' && hashFiles('state/posted.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -71,8 +96,8 @@ jobs:
           git -c user.name=shorts-studio-bot -c user.email=bot@users.noreply.github.com commit -qm "posted"
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" autopost-log
       - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('out/short.mp4') != ''
+        if: always() && hashFiles('out/*.mp4') != ''
         with:
-          name: short
+          name: videos
           path: out/
           retention-days: 7
